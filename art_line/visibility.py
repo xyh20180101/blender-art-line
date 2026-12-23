@@ -10,7 +10,7 @@ import bpy
 import numpy as np
 from mathutils.geometry import delaunay_2d_cdt
 
-from . import palette, style, shadows, geometry
+from . import palette, style, shadows, geometry, kernels
 
 # Coordinates in the image are scaled to a 2048-unit wide frame.
 EPS = 0.002
@@ -351,33 +351,6 @@ def _features(xyz, tris, labels, camera, tree, adjacent):
             yield a[0] + np.array([[max(lo, 0)], [min(hi, 1)]]) * d, None
 
 
-def _clip(camera, world):
-    """Clip to camera depth and image before CDT. Keep endpoint depths."""
-    z = camera.project(world)[1]
-    lo, hi = 0., 1.
-    if abs(z[1] - z[0]) > 1e-12:
-        t = (np.array([camera.near, camera.far]) - z[0]) / (z[1] - z[0])
-        lo, hi = max(lo, min(t)), min(hi, max(t))
-        if hi <= lo:
-            return None
-    elif not camera.near - 1e-8 <= z[0] <= camera.far + 1e-8:
-        return None
-    clipped = world[0] + np.array([[lo], [hi]]) * (world[1] - world[0])
-    xy, depth = camera.project(clipped)
-    delta = xy[1] - xy[0]
-    lo, hi = 0., 1.
-    for x, d, size in zip(xy[0], delta, camera.size):
-        if abs(d) < 1e-10:
-            if x < 0 or x > size:
-                return None
-            continue
-        t, u = -x / d, (size - x) / d
-        lo, hi = max(lo, min(t,u)), min(hi, max(t,u))
-    if hi <= lo or np.linalg.norm(delta) * (hi - lo) < EPS:
-        return None
-    return xy[0] + np.array([[lo], [hi]]) * delta, xy, depth, clipped
-
-
 def _rings(faces, labels):
     """Walk a region with the interior on the left. Cross internal diagonals
     through their twins so holes and point contacts retain distinct walks.
@@ -495,16 +468,33 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
     for k,(x,y) in enumerate(verts):
         cells[int(x*20),int(y*20)].append(k)
 
+    # Bound temporary allocation for dense meshes. Emission order affects
+    # both snapping and the ownership of coincident projected edges.
+    batch_segments, metadata = [], []
+    def flush():
+        if not batch_segments:
+            return
+        indices, ends, xy, z, points = kernels.clip_segments(
+            np.asarray(batch_segments), camera.origin, camera.axes, camera.persp,
+            camera.near, camera.far, camera.low, camera.scale, camera.size, EPS)
+        for i, pair, screen, depth, original in zip(indices,ends,xy,z,points):
+            a,b = map(intern,pair)
+            if a != b:
+                owner,ink = metadata[i]
+                edges.append((a,b))
+                refs.append((ink,screen,depth,original,owner))
+        batch_segments.clear()
+        metadata.clear()
+
     def add(world, owner, ink):
-        clipped = _clip(camera, world)
-        if clipped is None:
-            return
-        ends, xy, z, original = clipped
-        a, b = map(intern, ends)
-        if a == b:
-            return
-        edges.append((a,b))
-        refs.append((ink, xy, z, original, owner))
+        # Native strokes can be float32 while mesh edges are float64.
+        # Keep subtraction in the original precision before interpolation.
+        if batch_segments and world.dtype != batch_segments[0].dtype:
+            flush()
+        batch_segments.append(world)
+        metadata.append((owner,ink))
+        if len(batch_segments) == 8192:
+            flush()
 
     for seg, owner in _features(xyz, tris, labels, camera, tree, adjacent):
         add(seg, owner, False)
@@ -520,6 +510,7 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
         if cyclic and size > 2:
             add(raw[[k+size-1,k]], None, True)
         k += size
+    flush()
 
     nodes, links, faces, _, origins, _ = delaunay_2d_cdt(verts, edges, [], 0, EPS)
     points = np.array(nodes)
