@@ -30,37 +30,88 @@ def _soft_limit(value, limit):
     return result
 
 
-def _neighbors(chords, reach):
-    """Sweep expanded bounds. The soft limit starts at 0.8 * 0.48 * distance."""
+def _ranges(starts, lengths, limit=65536):
+    """Expand half-open integer ranges in bounded blocks of (row, column)."""
+    ends = lengths.cumsum()
+    if not len(ends):
+        return
+    for start in range(0,int(ends[-1]),limit):
+        flat = np.arange(start,min(start+limit,ends[-1]))
+        row = np.searchsorted(ends,flat,side='right')
+        yield row, starts[row]+flat-(ends[row]-lengths[row])
+
+
+def _overlap(left, right):
+    """Sparse x sweep. Touching intervals count, no dense N by N array."""
+    order = np.argsort(left)
+    stop = np.searchsorted(left[order],right[order],side='right')
+    starts = np.arange(1,len(order)+1)
+    for i,j in _ranges(starts,stop-starts):
+        yield order[i],order[j]
+
+
+def _neighbors(chords, reach, sizes):
+    # Both segments participate in clearance tests, even when one is fixed.
     low, high = chords.min(axis=1), chords.max(axis=1)
     margin = reach * 2.61
-    neighbors = [[] for _ in chords]
-    active = []
-    for i in np.argsort(low[:,0] - margin):
-        x = low[i,0] - margin[i]
-        active = [j for j in active if high[j,0] + margin[j] >= x]
-        for j in active:
-            gap = max(low[i,1]-high[j,1], low[j,1]-high[i,1])
-            if gap <= margin[i]:
-                neighbors[i].append(j)
-            if gap <= margin[j]:
-                neighbors[j].append(i)
-        active.append(i)
-    return neighbors
+    for i,j in _overlap(low[:,0]-margin, high[:,0]+margin):
+        gap = np.maximum(low[i,1]-high[j,1],low[j,1]-high[i,1])
+        for a,b in ((i,j),(j,i)):
+            keep = (gap <= margin[a]) & (sizes[a]>2)
+            if keep.any():
+                yield a[keep],b[keep]
+
+
+def _clearance(cap, base, chords, axis, normal, links, starts, sizes,
+               along, lateral, length, i, j):
+    """Apply junction bisectors and exact segment clearances to sample caps."""
+    a,b = links[i].T
+    c,d = links[j].T
+    head = (a==c)|(a==d)
+    joined = head|(b==c)|(b==d)
+    if joined.any():
+        idx = i[joined]
+        at_start = head[joined]
+        sign = np.where(np.where(head,a,b)[joined]==c[joined],1.,-1.)
+        other = axis[j[joined]]*sign[:,None]
+        side = (other[:,None,:] @ normal[idx,:,None]).ravel()
+        cosine = (axis[idx,None,:] @ other[:,:,None]).ravel()*np.where(at_start,1.,-1.)
+        valid = np.abs(side)>=1.e-12
+        tangent = np.maximum(0.,1.-cosine)/np.where(valid,np.abs(side),1.)
+        for r,k in _ranges(starts[idx],sizes[idx]*valid):
+            dist = np.where(at_start[r],along[k],length[idx[r]]-along[k])
+            limit = np.where(lateral[k]*side[r]>0,.98*tangent[r]*dist,np.inf)
+            np.minimum.at(cap,k,limit)
+    # The minimum for disjoint segments is attained at an endpoint.
+    # Scatter the same limit to both samples of every interval.
+    idx = i[~joined]
+    other = j[~joined]
+    for r,k in _ranges(starts[idx],sizes[idx]-1):
+        p,q = base[k],base[k+1]
+        a,b = chords[other[r]].transpose(1,0,2)
+        gap = np.minimum(_distance(p,a,b),_distance(q,a,b))
+        gap = np.minimum(gap,_distance(a,p,q))
+        gap = np.minimum(gap,_distance(b,p,q))
+        safe = .48*gap
+        np.minimum.at(cap,k,safe)
+        np.minimum.at(cap,k+1,safe)
 
 
 def constrain(curves):
-    """Update the shared samples once, returning the number of adjusted arcs."""
+    """Each curve is modified once, even where two fills share a border."""
     keys = list(curves)
     if not keys:
         return 0
     paths = list(curves.values())
+    sizes = np.array([len(p) for p in paths])
+    if sizes.max()<3:
+        return 0
+    links = np.asarray(keys)
     chords = np.array([(p[0], p[-1]) for p in paths], dtype=np.float64)
     delta = chords[:,1] - chords[:,0]
     length = np.linalg.norm(delta, axis=1)
     axis = delta / np.maximum(length[:,None], 1e-12)
     normal = np.column_stack((-axis[:,1], axis[:,0]))
-    sizes = np.array([len(p) for p in paths])
     ends = sizes.cumsum()
     starts = ends-sizes
     ids = np.repeat(np.arange(len(paths)), sizes)
@@ -68,63 +119,35 @@ def constrain(curves):
     along = _dot(relative, axis[ids])
     lateral = _dot(relative, normal[ids])
     reach = np.maximum.reduceat(np.abs(lateral), starts)
-    neighbors = _neighbors(chords, reach)
-    adjusted = 0
-    for i, path in enumerate(paths):
-        if len(path) < 3:
-            continue
-        part = slice(starts[i], ends[i])
-        t = along[part]
-        offset = lateral[part]
-        # Monotone envelopes preserve ordered samples exactly. A small minimum
-        # step prevents the creation of duplicate points at severe compression.
+
+    # Monotone envelopes are only needed for curves that fold back.
+    steps = length*.01/(sizes-1)
+    folded = np.zeros(len(paths),bool)
+    within = ids[1:]==ids[:-1]
+    reversed_step = np.diff(along)<steps[ids[1:]]
+    folded[ids[1:][within & reversed_step]] = True
+    folded &= sizes>2
+    for i in np.flatnonzero(folded):
+        t = along[starts[i]:ends[i]]
         ramp = np.linspace(0., length[i]*.01, len(t))
         v = np.clip(t-ramp, 0., length[i]-ramp[-1])
-        folded = np.any(np.diff(t) < ramp[1])
-        if folded:
-            t = ramp + .5*(np.maximum.accumulate(v) + np.minimum.accumulate(v[::-1])[::-1])
-            t[0], t[-1] = 0., length[i]
-        base = chords[i,0] + t[:, None]*axis[i]
-        cap = np.full(len(t), np.inf)
-        separate = []
-        for j in neighbors[i]:
-            # At a junction only constrain bending towards the other ray.
-            a,b = keys[i]
-            c,d = keys[j]
-            if a != c and a != d and b != c and b != d:
-                separate.append(j)
-                continue
-            at_start = a == c or a == d
-            node = a if at_start else b
-            other = axis[j] if c == node else -axis[j]
-            side = other @ normal[i]
-            if abs(side) < 1e-12:
-                continue
-            cosine = (axis[i] if at_start else -axis[i]) @ other
-            tangent = max(0., 1. - cosine) / abs(side)
-            distance = t if at_start else length[i]-t
-            cap = np.minimum(cap, np.where(offset*side > 0, .98*tangent*distance, np.inf))
-        if separate:
-            # For two disjoint line segments the minimum is attained at an
-            # endpoint of at least one. Use both ends of each sampling interval.
-            batch = max(1, 32768 // len(t))
-            for k in range(0,len(separate),batch):
-                ab = chords[separate[k:k+batch]]
-                a,b = ab[:,0], ab[:,1]
-                distances = _distance(base[:,None], a, b)
-                gap = np.minimum(distances[:-1], distances[1:])
-                for point in (a,b):
-                    gap = np.minimum(gap, _distance(point, base[:-1,None], base[1:,None]))
-                safe = .48 * gap.min(axis=1)
-                cap[:-1] = np.minimum(cap[:-1], safe)
-                cap[1:] = np.minimum(cap[1:], safe)
-        limited = _soft_limit(np.abs(offset), cap)
-        if folded or np.any(limited[1:-1] < np.abs(offset[1:-1])):
-            xy = base + np.copysign(limited, offset)[:,None]*normal[i]
-            xy[[0,-1]] = chords[i]
-            curves[keys[i]] = xy
-            adjusted += 1
-    return adjusted
+        t[:] = ramp + .5*(np.maximum.accumulate(v) + np.minimum.accumulate(v[::-1])[::-1])
+        t[0],t[-1] = 0.,length[i]
+    base = chords[ids,0]+along[:,None]*axis[ids]
+    cap = np.full(len(ids),np.inf)
+    for i,j in _neighbors(chords,reach,sizes):
+        _clearance(cap,base,chords,axis,normal,links,starts,sizes,
+                   along,lateral,length,i,j)
+    limited = _soft_limit(np.abs(lateral),cap)
+    changed = limited<np.abs(lateral)
+    changed[starts] = changed[ends-1] = False
+    adjusted = np.flatnonzero(folded | np.logical_or.reduceat(changed,starts))
+    for i in adjusted:
+        sl = slice(starts[i],ends[i])
+        xy = base[sl]+np.copysign(limited[sl],lateral[sl])[:,None]*normal[i]
+        xy[[0,-1]] = chords[i]
+        curves[keys[i]] = xy
+    return len(adjusted)
 
 
 def protect_nodes(original, moved, edges):
@@ -142,20 +165,19 @@ def protect_nodes(original, moved, edges):
     lo = np.minimum(before.min(1),after.min(1))
     hi = np.maximum(before.max(1),after.max(1))
     pairs = []
-    sweep = []
-    for i in np.argsort(lo[:,0]):
-        sweep = [j for j in sweep if hi[j,0] >= lo[i,0]]
-        a,b = edges[i]
-        for j in sweep:
-            if (active[i] or active[j]) and hi[j,1] >= lo[i,1] and lo[j,1] <= hi[i,1]:
-                if a not in edges[j] and b not in edges[j]:
-                    pairs.append((i,j))
-        sweep.append(i)
+    for i,j in _overlap(lo[:,0],hi[:,0]):
+        keep = (active[i]|active[j]) & (hi[j,1]>=lo[i,1]) & (lo[j,1]<=hi[i,1])
+        i,j = i[keep],j[keep]
+        a,b = links[i].T
+        c,d = links[j].T
+        unique = (a!=c)&(a!=d)&(b!=c)&(b!=d)
+        if unique.any():
+            pairs.append(np.stack((i[unique],j[unique])))
     def cross(u,v):
         return u[:,0]*v[:,1]-u[:,1]*v[:,0]
     old = before[:,1]-before[:,0]
     if pairs:
-        u,v = np.asarray(pairs).T
+        u,v = np.concatenate(pairs,axis=1)
     for _ in range(8):
         a,b = moved[links].transpose(1,0,2)
         d = b-a

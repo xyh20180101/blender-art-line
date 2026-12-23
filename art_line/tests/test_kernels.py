@@ -62,3 +62,16 @@ for mode in ('PERSP','ORTHO'):
         for received,ref in zip(values,zip(*expected.values())):
             np.testing.assert_allclose(received,ref,atol=1.e-10,rtol=0)
         print("PASS clipping",mode,len(expected))
+
+# Candidate enumeration must never omit touching boxes or fixed obstacles.
+from art_line import guard
+for n in (1,5,1024):
+    intervals=rng.integers(0,100,size=(n,2))
+    low,high=intervals.min(1),intervals.max(1)
+    found=np.zeros((n,n),bool)
+    for i,j in guard._overlap(low,high):
+        found[i,j]=found[j,i]=True
+    expected=(low[:,None]<=high) & (high[:,None]>=low)
+    np.fill_diagonal(expected,False)
+    np.testing.assert_array_equal(found,expected)
+print('PASS guard sweep, coincident endpoints and batching')
