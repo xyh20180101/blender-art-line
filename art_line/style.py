@@ -592,23 +592,8 @@ def _time_offset(settings, frame, subframe, fps):
     return seconds * speed
 
 
-def apply_style(positions, counts, settings, edges,
-                camera_location=None, frame=1, subframe=0.0, fps=24.0, shape_only=False,
-                reference_out=None, nodes=None):
-    """按面板参数跑一遍全部处理，返回 :class:`StyleResult`。
-
-    edges : 每条 stroke 的 :class:`EdgeFrame`（抖动定图案与位移方向用）
-    """
-
-    empty_radii = np.zeros(0, dtype=np.float32)
-
-    if positions.size == 0 or counts.size == 0:
-        if shape_only:
-            return positions, counts
-        return StyleResult(positions, counts, empty_radii, 0.0)
-
-    seed = float(settings.style_seed)*.017
-
+def sample_paths(positions, counts, settings, edges, nodes):
+    """Build the reference paths used by both deformation and brush radii."""
     # ---- 简化 ----
     if getattr(settings, "style_simplify", False):
 
@@ -637,6 +622,27 @@ def apply_style(positions, counts, settings, edges,
                                      settings.style_jitter_space,rotation=True)
     chains = _chains(world,counts,edges,nodes) if (settings.style_jitter or settings.style_break_ends
                                                   or settings.style_taper) else None
+    return world,counts,coords,basis,chains
+
+
+def apply_style(positions, counts, settings, edges,
+                camera_location=None, frame=1, subframe=0.0, fps=24.0, shape_only=False,
+                reference_out=None, nodes=None):
+    """按面板参数跑一遍全部处理，返回 :class:`StyleResult`。
+
+    edges : 每条 stroke 的 :class:`EdgeFrame`（抖动定图案与位移方向用）
+    """
+
+    empty_radii = np.zeros(0, dtype=np.float32)
+
+    if positions.size == 0 or counts.size == 0:
+        if shape_only:
+            return positions, counts
+        return StyleResult(positions, counts, empty_radii, 0.0)
+
+    seed = float(settings.style_seed)*.017
+
+    world,counts,coords,basis,chains = sample_paths(positions, counts, settings, edges, nodes)
     time = _time_offset(settings,frame,subframe,fps)
     if settings.style_jitter and chains is not None:
         index,sizes,remap,closed = chains

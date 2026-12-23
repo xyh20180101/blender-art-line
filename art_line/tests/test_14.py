@@ -121,6 +121,33 @@ for fill_on in (False,True):
         if fill_on and kind=='PERSP' and '--render' in sys.argv:
             row=image('width-'+str(dist))[180,:320]
             assert abs(np.sum(row[:,3]*(1-row[:,0]))-8)<1
+def drawing_state():
+    data=p.output_object.data.layers['Lines'].frames[0].drawing
+    return np.asarray([(tuple(pt.position),pt.radius) for st in data.strokes for pt in st.points],
+                      dtype=[("pos","3f"),("radius","f")])
+
+# Once a typed edit has been applied, a forced rebuild must be bit-identical.
+for jitter,taper,variation,ends,minimum in (
+        (False,0,0,False,0),(True,.3,.35,True,0),(True,.65,.9,False,0),(True,.5,.1,False,.02)):
+    settings.style_jitter=jitter
+    settings.style_taper=taper
+    settings.style_width_variation=variation
+    settings.style_break_ends=ends
+    settings.style_break_chance=.3
+    settings.style_end_probability=.4
+    settings.style_min_length=minimum
+    sync_now(p)
+    for width in (1.5,7.25,3.,8.):
+        settings.screen_width=width
+        tick()
+        edited=drawing_state()
+        sync_now(p)
+        assert len(edited) and np.array_equal(edited,drawing_state())
+for field in ('style_break_ends','style_break_chance','style_end_probability','style_min_length'):
+    settings.property_unset(field)
+settings.style_jitter=False
+settings.style_width_variation=settings.style_taper=0.
+print('PASS exact width edits vs full redraw with taper, jitter, breaks and length filtering')
 settings.width_mode='WORLD'
 settings.style_depth_width=False
 widths=[]

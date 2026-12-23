@@ -473,6 +473,12 @@ def _style_signature(p):
     return signature
 
 
+def _only_screen_width(previous, current):
+    i = _STYLE_FIELDS.index("screen_width")
+    return (previous is not None and previous[i]!=current[i] and
+            previous[:i]==current[:i] and previous[i+1:]==current[i+1:])
+
+
 def _fail(session, error):
     session.status.status = Status.ERROR
     session.status.message = str(error)
@@ -588,6 +594,12 @@ def _sync(scene, p, session, force, batch):
                 geometry = True
         if not (force or geometry or timed or edited):
             return appearance
+        if (not force and not geometry and frame == session.frame and
+                _only_screen_width(session.style_signature,signature) and
+                fill.update_screen_width(obj,session.graph,scene,p.settings,session.depth)):
+            session.style_signature = signature
+            status.style_count += 1
+            return True
         drawing = fill.draw(session.graph,scene,p.settings,frame=frame,depth=session.depth)
         # Blender sorts 2D GP objects by origin. Move the origin and compensate
         # local points so the image projection and the user's location stay fixed.

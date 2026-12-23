@@ -14,6 +14,47 @@ class Drawing:
     reduced: int
 
 
+def _paths(ink):
+    return (np.vstack([a.world for a in ink]).astype(np.float32).ravel(),
+            np.full(len(ink),2,np.int32), [a.frame for a in ink], [a.nodes for a in ink])
+
+
+def _plane(cam, depth):
+    if depth is not None:
+        return depth
+    return 5.0 if cam.near < 5.0 < cam.far else (cam.near + cam.far) * 0.5
+
+
+def update_screen_width(obj, graph, scene, settings, depth):
+    """Recompute radii from original samples, never scale previous radii.
+
+    Width in pixels is independent of deformation on a single GP plane.
+    Minimum length filtering depends on the deformed paths, so bail out.
+    """
+    if (not settings.ink_enabled or settings.width_mode != 'SCREEN'
+            or settings.style_min_length > 0):
+        return False
+    ink = [a for a in graph.arcs if a.ink]
+    layer = obj.data.layers.get(config.OUTPUT_LAYER_NAME)
+    if not ink or not layer or len(layer.frames)!=1:
+        return False
+    drawing = layer.frames[0].drawing
+    attr = drawing.attributes.get('radius')
+    if attr is None:
+        return False
+    positions, counts, frames, nodes = _paths(ink)
+    world, counts, coords, _, chains = style.sample_paths(positions,counts,settings,frames,nodes)
+    lines = style.finish_lines(world.ravel(),counts,settings,graph.camera.origin,
+                               coords=coords,chains=chains)
+    if (len(attr.data)!=len(lines.radii) or len(drawing.strokes)!=len(lines.counts)
+            or any(len(c.points)!=n for c,n in zip(drawing.strokes,lines.counts))):
+        return False
+    lines.radii *= graph.camera.screen_radius(scene,_plane(graph.camera,depth))
+    attr.data.foreach_set("value",np.ascontiguousarray(lines.radii,dtype=np.float32))
+    obj.data.update_tag()
+    return True
+
+
 def _shape(graph, scene, settings, frame=None, reference_out=None):
     if reference_out is None:
         reference_out = []
@@ -23,12 +64,12 @@ def _shape(graph, scene, settings, frame=None, reference_out=None):
     curves = {a.nodes: graph.points[list(a.nodes)] for a in graph.arcs}
     if not ink:
         return curves, [], 0
+    positions, counts, frames, nodes = _paths(ink)
     pos, counts = style.apply_style(
-        np.vstack([a.world for a in ink]).astype(np.float32).ravel(),
-        np.full(len(ink), 2, np.int32), settings, [a.frame for a in ink],
+        positions, counts, settings, frames,
         frame=tick, subframe=sub,
         fps=scene.render.fps/scene.render.fps_base, shape_only=True, reference_out=reference_out,
-        nodes=[a.nodes for a in ink])
+        nodes=nodes)
     projected, z = cam.project(pos.reshape(-1,3))
     protect = settings.style_jitter and settings.style_prevent_crossing
     # Reuse the moved vertex for both incident ink edges and attached seams.
@@ -65,8 +106,7 @@ def draw(graph, scene, settings, frame=None, depth=None):
     curves, strokes, reduced = _shape(graph, scene, settings, frame, reference)
     cam = graph.camera
     # A common camera-facing plane avoids nonplanar GP triangulation.
-    if depth is None:
-        depth = 5.0 if cam.near < 5.0 < cam.far else (cam.near + cam.far) * 0.5
+    depth = _plane(cam,depth)
     def flat(xy):
         return cam.unproject(xy, depth).astype(np.float32)
 
