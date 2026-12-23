@@ -75,3 +75,23 @@ for n in (1,5,1024):
     np.fill_diagonal(expected,False)
     np.testing.assert_array_equal(found,expected)
 print('PASS guard sweep, coincident endpoints and batching')
+
+# Composite occluder trees must exclude the receiver even for a ray
+# starting on its own surface. Compare with independent per-object queries.
+from art_line import shadows
+casters=[]
+for i in range(40):
+    pts=rng.normal(size=(12,3))*.25+rng.uniform(-2,2,size=3)
+    casters.append(shadows.Caster(i,pts,np.arange(12).reshape(-1,3)))
+occlusion=shadows.Occlusion(casters)
+assert occlusion.groups
+for i in range(500):
+    owner=i%len(casters)
+    point=casters[owner].points[:3].mean(0)
+    ray=rng.normal(size=3)
+    ray/=np.linalg.norm(ray)
+    distance=1.e30 if i%2 else 2.
+    expected=any(c.owner!=owner and c.tree.ray_cast(point,ray,distance)[2] is not None
+                 for c in casters)
+    assert occlusion.blocked(owner,point,ray,distance)==expected
+print('PASS grouped rays, receiver exclusion and finite distance')

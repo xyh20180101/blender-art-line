@@ -4,7 +4,7 @@ from collections import defaultdict
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from . import palette
+from . import palette, kernels
 
 
 class Caster:
@@ -12,6 +12,8 @@ class Caster:
     def __init__(self, owner, points, triangles):
         self.owner = owner
         self.points = points
+        self.triangles = triangles
+        self.volumes = {}
         self.tree = BVHTree.FromPolygons(points.tolist(),triangles.tolist(),all_triangles=True)
         geom = points[triangles]
         self.origins = geom[:,0]
@@ -43,9 +45,23 @@ class Caster:
             c,d = b+(b-source)*scale[:,None],a+(a-source)*scale[:,None]
         return np.stack((a,b,c,d),axis=1)
 
+    def volume(self,lamp,reach):
+        # Light color and power do not change the silhouette. This object
+        # is owned only by the current geometry.Batch.
+        key = lamp[0], lamp[2] if lamp[0]=='SUN' else lamp[1], float(reach)
+        if key not in self.volumes:
+            walls = self.walls(lamp,reach)
+            if walls is None:
+                self.volumes[key] = None
+            else:
+                quads = np.arange(4*len(walls)).reshape(-1,4)
+                tree = BVHTree.FromPolygons(walls.reshape(-1,3).tolist(),quads.tolist())
+                self.volumes[key] = walls,tree
+        return self.volumes[key]
 
-def boundaries(casters,lamps,xyz,tris,labels,tree,section):
-    """Cut receiving triangles by shadow walls. Never add these as ink."""
+
+def boundaries(casters,lamps,xyz,tris,labels,tree):
+    """One batch per caster and light. Never add shadow segments as ink."""
     low,high = xyz.min(0),xyz.max(0)
     for caster in casters:
         reach = np.linalg.norm(np.maximum(high,caster.points.max(0))-
@@ -53,35 +69,56 @@ def boundaries(casters,lamps,xyz,tris,labels,tree,section):
         for k,lamp in enumerate(lamps):
             if not lamp[8]:
                 continue
-            walls = caster.walls(lamp,reach)
-            if walls is None:
+            volume = caster.volume(lamp,reach)
+            if volume is None:
                 continue
-            quads = np.arange(4*len(walls)).reshape(-1,4)
-            volume = BVHTree.FromPolygons(walls.reshape(-1,3).tolist(),quads.tolist())
-            for face,index in tree.overlap(volume):
-                label = labels[face]
-                if not label or label[0]==caster.owner or k not in label[3]:
-                    continue
-                wall = walls[index]
-                normal = np.cross(wall[1]-wall[0],wall[3]-wall[0])
-                tri = xyz[tris[face]]
-                line = section(tri,(tri-wall[0]) @ normal)
-                if line is None:
-                    continue
-                # Clip the intersection line to the four inside half-planes.
-                axes = np.cross(normal,np.roll(wall,-1,axis=0)-wall)
-                dist = np.einsum('ij,kij->ki',axes,line[:,None,:]-wall)
-                if np.any(dist.max(axis=0)<0):
-                    continue
-                change = dist[1]-dist[0]
-                t = -dist[0]/np.where(change!=0,change,1.)
-                lo = t[change>0].max(initial=0.)
-                hi = t[change<0].min(initial=1.)
-                if hi>lo:
-                    yield line[0]+np.array([[lo],[hi]])*(line[1]-line[0])
+            walls,wall_tree = volume
+            pairs = [(f,i) for f,i in tree.overlap(wall_tree)
+                     if labels[f] and labels[f][0]!=caster.owner and k in labels[f][3]]
+            for j in range(0,len(pairs),4096):
+                face,index = np.asarray(pairs[j:j+4096]).T
+                yield from kernels.shadow_segments(xyz[tris[face]],walls[index])
 
 
-def _blocked(casters,owner,point,lamp):
+class Occlusion:
+    """Group small casters to avoid one ray per scene object per cell.
+
+    Queries against the receiver's own group still test individual trees
+    to exclude exactly that object, without biases or shifted ray origins.
+    """
+    def __init__(self,casters):
+        self.casters = casters
+        self.groups = []
+        if len(casters)<20:
+            return
+        size = int(np.sqrt(len(casters)))
+        for start in range(0,len(casters),size):
+            group = casters[start:start+size]
+            points,faces = [],[]
+            offset = 0
+            for c in group:
+                points.append(c.points)
+                faces.append(c.triangles+offset)
+                offset += len(c.points)
+            tree = BVHTree.FromPolygons(np.vstack(points).tolist(),
+                                        np.vstack(faces).tolist(),all_triangles=True)
+            self.groups.append(({c.owner for c in group},group,tree))
+
+    def blocked(self,owner,point,ray,limit):
+        if not self.groups:
+            return any(c.owner != owner and c.tree.ray_cast(point,ray,limit)[2] is not None
+                       for c in self.casters)
+        for owners,group,tree in self.groups:
+            if owner in owners:
+                for c in group:
+                    if c.owner!=owner and c.tree.ray_cast(point,ray,limit)[2] is not None:
+                        return True
+            elif tree.ray_cast(point,ray,limit)[2] is not None:
+                return True
+        return False
+
+
+def _blocked(occlusion,owner,point,lamp):
     if lamp[0]=='SUN':
         ray,limit = lamp[2],1.e30
     else:
@@ -90,11 +127,10 @@ def _blocked(casters,owner,point,lamp):
         if limit < 1.e-8:
             return False
         ray /= limit
-    return any(c.owner != owner and c.tree.ray_cast(point,ray,limit)[2] is not None
-               for c in casters)
+    return occlusion.blocked(owner,point,ray,limit)
 
 
-def resolve(hits,labels,casters,lamps,props):
+def resolve(hits,labels,occlusion,lamps,props):
     """Ray-test one interior sample per cell after incorporating shadow edges."""
     colors = {}
     for point,_,face,_ in hits:
@@ -102,7 +138,7 @@ def resolve(hits,labels,casters,lamps,props):
             yield None
             continue
         owner,color,base,active,ramp = labels[face]
-        blocked = tuple(k for k in active if lamps[k][8] and _blocked(casters,owner,point,lamps[k]))
+        blocked = tuple(k for k in active if lamps[k][8] and _blocked(occlusion,owner,point,lamps[k]))
         if not blocked:
             yield owner,color
             continue

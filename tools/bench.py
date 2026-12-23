@@ -131,13 +131,33 @@ if len(sys.argv)>sys.argv.index('--extreme')+2:
         verify(scene,'width')
 a.unregister()
 # Compare linear byte channels decoded by Blender, excluding PNG metadata.
-for path in sorted(base.glob('*.png')):
-    def pixels(f):
-        im=bpy.data.images.load(str(f.resolve()),check_existing=False)
-        data=np.empty(len(im.pixels),np.float32)
-        im.pixels.foreach_get(data)
-        bpy.data.images.remove(im)
-        return data
-    err=abs(pixels(path)-pixels(Path(path.name)))
-    assert err.size and err.max()<.5/255,(path.name,err.max(),np.count_nonzero(err))
-print('PNG identical',len(list(base.glob('*.png'))))
+# Native Line Art in 5.2 can return either of two complete reference
+# pairs for the rack-focus test, even on the unmodified release. Accept
+# only a pixel-exact pair from the same old package, never a mix.
+def pixels(path):
+    im=bpy.data.images.load(str(path.resolve()),check_existing=False)
+    data=np.empty(len(im.pixels),np.float32)
+    im.pixels.foreach_get(data)
+    bpy.data.images.remove(im)
+    return data
+
+def identical(folder,names):
+    for name in names:
+        lhs,rhs=pixels(folder/name),pixels(Path(name))
+        if not lhs.size or not np.array_equal(lhs,rhs):
+            return False
+    return True
+
+photos=sorted(p.name for p in base.glob('*.png'))
+focus=[name for name in photos if name.startswith('focus-')]
+for name in set(photos)-set(focus):
+    assert identical(base,[name]),name
+if focus:
+    references=[base]
+    alt=base.parent/'legacyFocus4'
+    if (alt/'art_line.zip').exists() and (alt/'art_line.zip').read_bytes()==(base/'art_line.zip').read_bytes():
+        references.append(alt)
+    matched=next((d for d in references if identical(d,focus)),None)
+    assert matched,focus
+    print('Focus pair matched',matched.name)
+print('PNG identical',len(photos))

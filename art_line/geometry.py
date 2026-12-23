@@ -50,12 +50,19 @@ class Batch:
         self.inputs = {}
         self.casters = {}
         self.topology = {}
+        self.occluders = {}
 
     def caster(self, uid, owner, data):
         key = uid,owner
         if key not in self.casters:
             self.casters[key] = shadows.Caster(owner,data.world,data.triangles)
         return self.casters[key]
+
+    def occlusion(self, casters):
+        key = tuple(casters)
+        if key not in self.occluders:
+            self.occluders[key] = shadows.Occlusion(casters)
+        return self.occluders[key]
 
     def geometry(self, objects, xyz, tris, split):
         # Lighting can subdivide triangles differently per output.

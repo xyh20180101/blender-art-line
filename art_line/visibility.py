@@ -499,7 +499,7 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
     for seg, owner in _features(xyz, tris, labels, camera, tree, adjacent):
         add(seg, owner, False)
     if casters:
-        for seg in shadows.boundaries(casters,lights,xyz,tris,labels,tree,_section):
+        for seg in shadows.boundaries(casters,lights,xyz,tris,labels,tree):
             add(seg,None,False)
     transform = np.array(source.evaluated_get(deps).matrix_world)
     raw = snapshot.positions.reshape(-1,3) @ transform[:3,:3].T + transform[:3,3]
@@ -517,7 +517,7 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
     samples = points[np.asarray(faces)].mean(axis=1)
     if casters is not None:
         hits = camera.sample(tree,samples,details=True)
-        visible = list(shadows.resolve(hits,labels,casters,lights,props))
+        visible = list(shadows.resolve(hits,labels,batch.occlusion(casters),lights,props))
     else:
         visible = [labels[i] if i is not None else None for i in camera.sample(tree,samples)]
     regions, boundary = _rings(faces,visible)
