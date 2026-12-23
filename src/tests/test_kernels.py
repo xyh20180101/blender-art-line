@@ -1,18 +1,13 @@
 """Compare array kernels with the original, scalar 1.7 geometry rules."""
 from pathlib import Path
 import sys
-import tempfile
-import zipfile
 import bpy
 import numpy as np
 
-if '--package' in sys.argv:
-    sandbox = tempfile.TemporaryDirectory()
-    with zipfile.ZipFile('art_line.zip') as z:
-        z.extractall(Path(sandbox.name)/'art_line')
-    sys.path.insert(0,sandbox.name)
-else:
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap import load_addon
+
+load_addon()
 from art_line.visibility import Camera, EPS
 from art_line import kernels
 

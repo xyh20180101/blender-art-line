@@ -2,19 +2,13 @@
 from pathlib import Path
 from types import SimpleNamespace
 import sys
-import tempfile
-import zipfile
 import numpy as np
 import bpy
 
-if '--package' in sys.argv:
-    sandbox = tempfile.TemporaryDirectory()
-    with zipfile.ZipFile('art_line.zip') as z:
-        z.extractall(Path(sandbox.name)/'art_line')
-    sys.path.insert(0,sandbox.name)
-else:
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-import art_line as a
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap import load_addon
+
+a = load_addon()
 from art_line import config, preview, sync, visibility
 a.register()
 ctx = bpy.context

@@ -53,17 +53,17 @@ def check_syntax():
 
     在 Blender 的脚本编辑器 / 控制台里执行：
 
-        import art_line
-        art_line.check_syntax()
+        import src
+        src.check_syntax()
     """
 
     import importlib.util
     import sys as _sys
 
     folder = _os.path.dirname(_os.path.abspath(__file__))
-    package = __name__ if __package__ else "art_line"
+    package = __package__ or _os.path.basename(folder)
 
-    if folder not in _sys.path:
+    if _os.path.dirname(folder) not in _sys.path:
         _sys.path.insert(0, _os.path.dirname(folder))
 
     problems = []

@@ -8,7 +8,7 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ADDON = ROOT / "art_line"
+ADDON = ROOT / "src"
 parser = argparse.ArgumentParser()
 parser.add_argument("run")
 parser.add_argument("--blender", default="blender")
@@ -21,7 +21,7 @@ out.mkdir(parents=True, exist_ok=True)
 
 with zipfile.ZipFile(out/"art_line.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
     for f in sorted(ADDON.iterdir()):
-        if f.suffix in {".py",".md",".toml"}:
+        if f.suffix in {".py",".toml"}:
             if f.suffix==".py":
                 compile(f.read_bytes(), str(f), "exec")
             z.write(f,f.name)

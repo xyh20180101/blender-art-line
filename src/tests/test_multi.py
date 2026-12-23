@@ -3,17 +3,12 @@ import bpy
 import numpy as np
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
-if '--package' in sys.argv:
-    sandbox = tempfile.TemporaryDirectory()
-    with zipfile.ZipFile('art_line.zip') as archive:
-        archive.extractall(Path(sandbox.name) / 'art_line')
-    sys.path.insert(0, sandbox.name)
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import art_line as a
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap import load_addon
+
+a = load_addon()
 from art_line import sync, config, preview, palette
 a.register()
 C = bpy.context

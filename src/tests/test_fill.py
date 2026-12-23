@@ -2,19 +2,13 @@
 import bpy
 import os
 import sys
-import tempfile
-import zipfile
 import numpy as np
 from pathlib import Path
 
-if '--package' in sys.argv:
-    sandbox = tempfile.TemporaryDirectory()
-    with zipfile.ZipFile('art_line.zip') as archive:
-        archive.extractall(Path(sandbox.name) / 'art_line')
-    sys.path.insert(0, sandbox.name)
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import art_line as a
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap import load_addon
+
+a = load_addon()
 a.register()
 s = bpy.context.scene
 s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage = 960, 540, 100

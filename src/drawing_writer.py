@@ -1,6 +1,6 @@
 """把 numpy 线条数据写进输出的 Grease Pencil 对象。
 
-对应 art-line.py 里的：
+对应 tools/art-line.py 里的：
 
     get_output_object()      -> ensure_output_object()
     get_output_layer()       -> get_output_layer()
@@ -9,7 +9,7 @@
     drawing.add_strokes()    -> DrawingWriter.write() 内部按需重建
     写 position attribute    -> position/curve_type/radius/opacity 批量写入
 
-和 art-line.py 的区别：
+和 tools/art-line.py 的区别：
      1. 不每帧删掉再新建对象，对象只建一次；
      2. 拓扑没变时只更新数据，不重建 stroke；
      3. 全部用 foreach_get / foreach_set 批量读写。

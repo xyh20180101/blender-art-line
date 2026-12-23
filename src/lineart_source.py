@@ -1,6 +1,6 @@
 """线条画（Line Art）数据源。
 
-这一部分对应 art-line.py 里 “获取 Line Art evaluated Drawing” 的逻辑：
+这一部分对应 tools/art-line.py 里 “获取 Line Art evaluated Drawing” 的逻辑：
 
     depsgraph = bpy.context.evaluated_depsgraph_get()
     obj_eval   = obj.evaluated_get(depsgraph)
@@ -71,7 +71,7 @@ def _candidates():
     objects = config.view_layer_objects()
 
     # 1. 带 Line Art 修改器的 Grease Pencil
-    # 2. 名字叫 “线条画” 的 Grease Pencil（art-line.py 的默认约定）
+    # 2. 名字叫 “线条画” 的 Grease Pencil（tools/art-line.py 的默认约定）
     # 3. 其它 Grease Pencil
     with_modifier = []
     named = []
