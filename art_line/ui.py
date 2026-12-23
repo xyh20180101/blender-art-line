@@ -250,7 +250,7 @@ class ART_PT_main(bpy.types.Panel):
     bl_category = config.PANEL_CATEGORY
 
     def draw_header_preset(self, context):
-        self.layout.label(text="1.7.0")
+        self.layout.label(text="1.8.0")
 
     def draw(self, context):
         layout = self.layout
@@ -276,6 +276,10 @@ class ART_PT_main(bpy.types.Panel):
             row.operator("art_line.refresh", text="刷新全部", icon="FILE_REFRESH")
             if mode.realtime:
                 layout.row(align=True).prop(mode, "refresh_mode", expand=True)
+            layout.label(text="预览质量")
+            layout.row(align=True).prop(mode,"quality",expand=True)
+            if mode.quality!='FULL':
+                layout.label(text="F12 和烘焙使用完整质量",icon="INFO")
             management.draw_outputs(layout,context)
             if management.baked_scenes():
                 management.draw_bakes(layout)
@@ -284,6 +288,10 @@ class ART_PT_main(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("art_line.select", text="", icon="BACK").name = ""
         row.prop(p.output_object,"name",text="")
+        quality = context.scene.art_line_sync.quality
+        if quality != 'FULL' and p.fill_enabled:
+            text = "快速预览 · 省略硬阴影和防交叉" if quality=='FAST' else "仅描边预览 · 填充设置保留"
+            layout.label(text=text,icon="INFO")
         row = layout.row(align=True)
         row.operator_context = 'INVOKE_DEFAULT'
         row.operator("art_line.import_settings",icon='IMPORT')

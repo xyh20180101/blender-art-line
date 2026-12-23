@@ -45,6 +45,7 @@ LEGACY_MATERIAL_NAMES = ("艺术线条_材质",)
 
 # 标记：这个对象是由本插件生成的
 OUTPUT_MARKER = "art_line_output"
+PREVIEW_MARKER = "art_line_preview_quality"
 
 # 面板/菜单
 PANEL_CATEGORY = "艺术线条"

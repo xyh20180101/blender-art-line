@@ -56,7 +56,7 @@ def _bake(scene,start,end,items):
     bpy.context.view_layer.update()
     batch = sync.Batch()
     for p in items:
-        if not sync._try_sync(force=True,props=p,batch=batch):
+        if not sync._try_sync(force=True,props=p,batch=batch,full=True):
             raise ValueError(p.output_object.name + " · " + (sync.get_status(p).message or "无法刷新当前帧"))
     result = bpy.data.scenes.new("ArtLine_2D")
     result["art_line_bake"] = True

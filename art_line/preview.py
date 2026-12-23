@@ -183,9 +183,23 @@ def poll():
     return .2
 
 
+def _full_drawings(items, *, rendering=False):
+    """Replace drafts before Blender evaluates the render graph or saves."""
+    from . import sync
+    batch = sync.Batch()
+    for p in items:
+        if rendering and p.output_object.hide_render:
+            continue
+        if not p.output_object.get(config.PREVIEW_MARKER):
+            continue
+        if not sync._try_sync(force=True,props=p,batch=batch,full=True,render_init=rendering):
+            raise RuntimeError(p.output_object.name+" · "+(sync.get_status(p).message or "无法恢复完整质量"))
+
+
 @persistent
 def before_save(*_):
     global _saving
+    _full_drawings(outputs(bpy.context.scene))
     _saving = True
     update(clear=True)
 
@@ -206,6 +220,7 @@ def before_render(scene, *_):
     if not items:
         return
     try:
+        _full_drawings(items,rendering=True)
         _prepare_render(scene,items)
     except Exception:
         after_render()

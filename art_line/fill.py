@@ -55,7 +55,7 @@ def update_screen_width(obj, graph, scene, settings, depth):
     return True
 
 
-def _shape(graph, scene, settings, frame=None, reference_out=None):
+def _shape(graph, scene, settings, frame=None, reference_out=None, *, fast=False):
     if reference_out is None:
         reference_out = []
     tick, sub = frame or (scene.frame_current, scene.frame_subframe)
@@ -71,7 +71,7 @@ def _shape(graph, scene, settings, frame=None, reference_out=None):
         fps=scene.render.fps/scene.render.fps_base, shape_only=True, reference_out=reference_out,
         nodes=nodes)
     projected, z = cam.project(pos.reshape(-1,3))
-    protect = settings.style_jitter and settings.style_prevent_crossing
+    protect = not fast and settings.style_jitter and settings.style_prevent_crossing
     # Reuse the moved vertex for both incident ink edges and attached seams.
     # Pin true corners, junctions and intersections with the film gate.
     nodes = np.asarray([a.nodes for a in ink])
@@ -101,9 +101,9 @@ def _shape(graph, scene, settings, frame=None, reference_out=None):
     return curves, style.stroke_blocks(world, counts), reduced
 
 
-def draw(graph, scene, settings, frame=None, depth=None):
+def draw(graph, scene, settings, frame=None, depth=None, *, fast=False):
     reference = []
-    curves, strokes, reduced = _shape(graph, scene, settings, frame, reference)
+    curves, strokes, reduced = _shape(graph, scene, settings, frame, reference, fast=fast)
     cam = graph.camera
     # A common camera-facing plane avoids nonplanar GP triangulation.
     depth = _plane(cam,depth)

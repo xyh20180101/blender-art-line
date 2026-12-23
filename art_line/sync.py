@@ -226,6 +226,10 @@ def on_frame_change(scene, depsgraph=None):
                 _schedule_deferred_sync()
 
 
+def _quality(p):
+    return p.id_data.art_line_sync.quality if p.fill_enabled else 'FULL'
+
+
 def _needs_sync(p):
     if _key(p) in _remove:
         return True
@@ -237,6 +241,8 @@ def _needs_sync(p):
     if session.status.status == Status.ERROR and not session.force:
         return False
     if session.force or session.source_id != p.source_object.session_uid:
+        return True
+    if p.output_object.get(config.PREVIEW_MARKER,'FULL') != _quality(p):
         return True
     return ((p.id_data.art_line_sync.realtime and session.pending) or _style_signature(p) != session.style_signature
             or drawing_writer.appearance_signature(p,p.output_object) != session.appearance.signature)
@@ -514,7 +520,7 @@ def _ink(scene, p, session):
     return result
 
 
-def _sync(scene, p, session, force, batch):
+def _sync(scene, p, session, force, batch, quality):
     realtime = scene.art_line_sync.realtime
     obj, source = p.output_object, p.source_object
     status = session.status
@@ -575,7 +581,7 @@ def _sync(scene, p, session, force, batch):
     frame = (scene.frame_current,scene.frame_subframe) if reload else session.frame
     timed = p.settings.style_animate_jitter and frame != session.frame
     geometry = False
-    if p.fill_enabled:
+    if p.fill_enabled and quality!='INK':
         if reload or session.graph is None or session.graph_color != color:
             cam, meshes, targets = visibility.sources(scene, source,batch=batch)
             if not cam:
@@ -588,7 +594,7 @@ def _sync(scene, p, session, force, batch):
             if force or session.graph is None or key != session.graph_key:
                 with dof.isolate(others,p.source_object):
                     raw = lineart_source.Source().read(source) if others else snapshot
-                    session.graph = visibility.build(scene,source,raw,p,ignore=others,batch=batch)
+                    session.graph = visibility.build(scene,source,raw,p,ignore=others,batch=batch,fast=quality=='FAST')
                 session.depth = depth
                 session.graph_key, session.graph_color = key, color
                 geometry = True
@@ -600,7 +606,7 @@ def _sync(scene, p, session, force, batch):
             session.style_signature = signature
             status.style_count += 1
             return True
-        drawing = fill.draw(session.graph,scene,p.settings,frame=frame,depth=session.depth)
+        drawing = fill.draw(session.graph,scene,p.settings,frame=frame,depth=session.depth,fast=quality=='FAST')
         # Blender sorts 2D GP objects by origin. Move the origin and compensate
         # local points so the image projection and the user's location stay fixed.
         offset = np.zeros(3)
@@ -654,9 +660,9 @@ def _sync(scene, p, session, force, batch):
     return True
 
 
-def _try_sync(force=False, props=None, *, batch=None):
+def _try_sync(force=False, props=None, *, batch=None, full=False, render_init=False):
     global _IN_HANDLER, STATUS
-    if _is_busy():
+    if _IN_HANDLER or _RENDERING or (not render_init and _is_busy()):
         return False
     p = props or config.scene_props()
     if not p or not p.source_object or not p.output_object or p.id_data != bpy.context.scene:
@@ -664,7 +670,8 @@ def _try_sync(force=False, props=None, *, batch=None):
     if not force and not preview.visible(p):
         return False
     session = get_session(p)
-    force |= session.force
+    quality = 'FULL' if full else _quality(p)
+    force |= session.force or p.output_object.get(config.PREVIEW_MARKER,'FULL') != quality
     if session.status.status == Status.ERROR and not force:
         return False
     realtime = p.id_data.art_line_sync.realtime
@@ -679,9 +686,17 @@ def _try_sync(force=False, props=None, *, batch=None):
         if not realtime and session.source_id is None and not force:
             wake = False
         with preview.evaluating(p.source_object) if wake else nullcontext():
-            wrote = _sync(p.id_data,p,session,force,batch)
+            wrote = _sync(p.id_data,p,session,force,batch,quality)
             session.retry_members = False
         if wrote:
+            obj = p.output_object
+            if quality=='FULL':
+                if config.PREVIEW_MARKER in obj:
+                    del obj[config.PREVIEW_MARKER]
+            elif obj.get(config.PREVIEW_MARKER)!=quality:
+                obj[config.PREVIEW_MARKER] = quality
+            if full and _quality(p)!='FULL':
+                _schedule_deferred_sync()
             session.status.sync_time_ms = (time.perf_counter()-started)*1000
         return wrote
     except Exception as error:

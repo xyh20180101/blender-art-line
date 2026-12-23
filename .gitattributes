@@ -1,0 +1,5 @@
+*.py text
+*.toml text
+*.md text
+.gitignore text
+.gitattributes text

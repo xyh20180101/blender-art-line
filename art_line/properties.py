@@ -478,7 +478,22 @@ class ArtLineExcludedLight(bpy.types.PropertyGroup):
     lamp: bpy.props.PointerProperty(type=bpy.types.Object)
 
 
+def _preview_updated(self, context):
+    from . import sync
+    for p in config.entries(self.id_data):
+        if p.fill_enabled:
+            sync.resume(p)
+
+
 class ArtLineSyncSettings(bpy.types.PropertyGroup):
+    quality: bpy.props.EnumProperty(
+        name="预览质量", items=(
+            ('FULL','完整','显示全部效果'),
+            ('FAST','快速','预览时跳过物体间硬阴影和防交叉，保留填充和灯光分档'),
+            ('INK','仅描边','预览时只计算描边，保留填充设置'),
+        ), default='FULL', update=_preview_updated, options=set(),
+    )
+
     refresh_mode: bpy.props.EnumProperty(
         name="刷新方式", items=(
             ('RELEASE','拖动结束刷新','相机拖动结束后再刷新，播放动画时正常更新'),

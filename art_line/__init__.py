@@ -3,7 +3,7 @@
 bl_info = {
     "name": "艺术线条 (Art Line)",
     "author": "art-line",
-    "version": (1, 7, 0),
+    "version": (1, 8, 0),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar > 艺术线条",
     "description": "将 Line Art（线条画）对象转换为随物体与摄像机实时更新的线条对象",

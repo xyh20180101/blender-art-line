@@ -428,7 +428,7 @@ def _recover_edge(camera, triangle, pair, original, xy, z):
     return original, xy, z
 
 
-def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
+def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None, fast=False):
     # Isolation changes the evaluated object set. Do not share across it.
     if batch is None or ignore:
         batch = geometry.Batch()
@@ -438,7 +438,7 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
     deps = bpy.context.evaluated_depsgraph_get()
     camera = Camera(scene, cam.evaluated_get(deps) if cam else None)
     lights = palette.lights(props) if props.shade_enabled else ()
-    casters = [] if props.shadow_enabled and any(lamp[8] for lamp in lights) and len(objects)+len(ignore)>1 else None
+    casters = [] if not fast and props.shadow_enabled and any(lamp[8] for lamp in lights) and len(objects)+len(ignore)>1 else None
     surface = _surface(objects, target, deps, props, lights, casters, ignore, batch)
     if surface is None:
         return Graph(camera, np.empty((0,2)), [], [])
@@ -529,8 +529,20 @@ def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
         source.update_tag(refresh={'DATA'})
         bpy.context.view_layer.update()
         fresh = Source().read(source)
+        # After switching back from ink-only preview, Blender may still
+        # return a zero-stroke modifier while a peer mesh is isolated.
+        # Re-enter evaluation once, never borrow strokes from a prior view.
+        if (ignore and not fresh.point_count and source.is_editable
+                and not source.library and not source.hide_viewport):
+            try:
+                source.hide_viewport = True
+                bpy.context.view_layer.update()
+            finally:
+                source.hide_viewport = False
+                bpy.context.view_layer.update()
+            fresh = Source().read(source)
         if fresh.point_count:
-            return build(scene, source, fresh, props, retry=False, ignore=ignore)
+            return build(scene, source, fresh, props, retry=False, ignore=ignore, fast=fast)
     arcs = []
     for (a,b), ids in zip(links, origins):
         border = (a,b) in boundary or (b,a) in boundary
