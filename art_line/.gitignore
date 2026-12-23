@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+*.pyo
+art_line_trace.log

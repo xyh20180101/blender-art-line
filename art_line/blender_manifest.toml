@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "art_line"
+name = "艺术线条 (Art Line)"
+version = "1.7.0"
+tagline = "从 Line Art 生成共享轮廓的手绘线稿与矢量色块"
+maintainer = "art-line"
+type = "add-on"
+
+blender_version_min = "5.2.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+tags = ["Grease Pencil", "Animation", "Bake", "Render"]
+
+[permissions]
+files = "Import and export Art Line settings as JSON files"
