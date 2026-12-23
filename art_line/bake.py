@@ -54,8 +54,9 @@ def bake_steps(scene, start, end, props=None, include_others=False):
 def _bake(scene,start,end,items):
     from . import sync
     bpy.context.view_layer.update()
+    batch = sync.Batch()
     for p in items:
-        if not sync._try_sync(force=True,props=p):
+        if not sync._try_sync(force=True,props=p,batch=batch):
             raise ValueError(p.output_object.name + " · " + (sync.get_status(p).message or "无法刷新当前帧"))
     result = bpy.data.scenes.new("ArtLine_2D")
     result["art_line_bake"] = True
@@ -101,7 +102,9 @@ def _bake(scene,start,end,items):
         for frame in range(start, end+1):
             if not current_only:
                 scene.frame_set(frame)
-            samples = [dof.sample(scene,p) for p in items]
+            batch = sync.Batch()
+            samples = [dof.sample(scene,p,source=visibility.sources(scene,p.source_object,batch=batch))
+                       for p in items]
             active = any(s.enabled for s in samples)
             order = sorted(range(len(items)),key=lambda i:-samples[i].depth)
             frames.append((active,order,[s.radius for s in samples]))
@@ -112,14 +115,15 @@ def _bake(scene,start,end,items):
                 else:
                     source = p.source_object
                     camera = visibility.source_camera(scene,source)
-                    others, _ = dof.layer_plan(scene,p,camera,sample.targets)
+                    others, _ = dof.layer_plan(scene,p,camera,sample.targets,batch=batch)
                     with dof.isolate(others,source):
-                        graph = visibility.build(scene, source, reader.read(source), p, ignore=others)
+                        graph = visibility.build(scene, source, reader.read(source), p, ignore=others,batch=batch)
                 drawing = fill.draw(graph, scene, p.settings)
                 _flatten(drawing, graph.camera, output_camera)
                 drawings = [obj.data.layers[name].frames.new(frame).drawing for name in names]
                 fill.write(obj,drawing,drawings)
             wm.progress_update(frame - start + 1)
+            del batch
             yield frame
         dof.compose(result,outputs,frames,start)
         result.frame_set(start)

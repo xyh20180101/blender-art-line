@@ -461,10 +461,11 @@ class ART_OT_refresh(bpy.types.Operator):
     def execute(self,context):
         context.view_layer.update()
         updated = 0
+        batch = sync.Batch()
         for p in config.entries(context.scene):
             if not preview.visible(p):
                 continue
-            if p.source_object and sync._try_sync(force=True,props=p):
+            if p.source_object and sync._try_sync(force=True,props=p,batch=batch):
                 updated += 1
             else:
                 message = sync.get_status(p).message if p.source_object else "源已丢失"

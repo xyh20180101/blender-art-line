@@ -8,6 +8,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 
 from . import config, debug, drawing_writer, edge_split, lineart_source
+from .geometry import Batch
 from . import style, visibility, fill, preview, palette, dof
 
 
@@ -286,12 +287,13 @@ def _deferred_sync_timer():
             except ValueError as error:
                 _fail(get_session(p),error)
     changed = False
+    batch = Batch()
     for p in config.entries(scene):
         if _needs_sync(p):
             if dragging and mode.realtime and mode.refresh_mode == 'RELEASE':
                 deferred = True
                 continue
-            changed |= _try_sync(props=p)
+            changed |= _try_sync(props=p,batch=batch)
     if changed or not deferred:
         preview.update()
     if changed:
@@ -506,7 +508,7 @@ def _ink(scene, p, session):
     return result
 
 
-def _sync(scene, p, session, force):
+def _sync(scene, p, session, force, batch):
     realtime = scene.art_line_sync.realtime
     obj, source = p.output_object, p.source_object
     status = session.status
@@ -569,10 +571,10 @@ def _sync(scene, p, session, force):
     geometry = False
     if p.fill_enabled:
         if reload or session.graph is None or session.graph_color != color:
-            cam, meshes, targets = visibility.sources(scene, source)
+            cam, meshes, targets = visibility.sources(scene, source,batch=batch)
             if not cam:
                 raise ValueError("填充需要相机")
-            others, depth = dof.layer_plan(scene,p,cam,targets)
+            others, depth = dof.layer_plan(scene,p,cam,targets,batch=batch)
             key = (snapshot, color, depth, frozenset(o.session_uid for o in others), cam.session_uid, cam.data.clip_start, cam.data.clip_end,
                    tuple(map(tuple,cam.matrix_world)), tuple(map(tuple,cam.data.view_frame(scene=scene))),
                    tuple(map(tuple,source.matrix_world)), tuple((o.session_uid,o in targets,o.visible_shadow and not o.hide_render if p.shade_enabled and p.shadow_enabled else None) for o in meshes),
@@ -580,7 +582,7 @@ def _sync(scene, p, session, force):
             if force or session.graph is None or key != session.graph_key:
                 with dof.isolate(others,p.source_object):
                     raw = lineart_source.Source().read(source) if others else snapshot
-                    session.graph = visibility.build(scene,source,raw,p,ignore=others)
+                    session.graph = visibility.build(scene,source,raw,p,ignore=others,batch=batch)
                 session.depth = depth
                 session.graph_key, session.graph_color = key, color
                 geometry = True
@@ -640,7 +642,7 @@ def _sync(scene, p, session, force):
     return True
 
 
-def _try_sync(force=False, props=None):
+def _try_sync(force=False, props=None, *, batch=None):
     global _IN_HANDLER, STATUS
     if _is_busy():
         return False
@@ -665,7 +667,7 @@ def _try_sync(force=False, props=None):
         if not realtime and session.source_id is None and not force:
             wake = False
         with preview.evaluating(p.source_object) if wake else nullcontext():
-            wrote = _sync(p.id_data,p,session,force)
+            wrote = _sync(p.id_data,p,session,force,batch)
             session.retry_members = False
         if wrote:
             session.status.sync_time_ms = (time.perf_counter()-started)*1000

@@ -8,10 +8,9 @@ from dataclasses import dataclass
 
 import bpy
 import numpy as np
-from mathutils.bvhtree import BVHTree
 from mathutils.geometry import delaunay_2d_cdt
 
-from . import palette, style, noise, shadows
+from . import palette, style, shadows, geometry
 
 # Coordinates in the image are scaled to a 2048-unit wide frame.
 EPS = 0.002
@@ -98,7 +97,16 @@ def source_camera(scene, source):
                 scene.camera)
 
 
-def sources(scene, source, layer=None):
+def sources(scene, source, layer=None, *, batch=None):
+    if batch is None:
+        return _sources(scene,source,layer)
+    key = source.session_uid
+    if key not in batch.sources:
+        batch.sources[key] = _sources(scene, source, layer)
+    return batch.sources[key]
+
+
+def _sources(scene, source, layer):
     from . import preview
     layer = layer or bpy.context.view_layer
     mods = [m for m in source.modifiers if m.type == 'LINEART' and m.show_viewport]
@@ -247,43 +255,48 @@ def _shade(mesh, world, ids, mat, slots, lights, props, owner, details=False):
     return world,np.vstack(chunks).astype(np.int32,copy=False),labels
 
 
-def _surface(objects, target, deps, props, lights, casters, ignore):
-    """World triangles and per-triangle ownership. Non-targets still occlude."""
+def _surface(objects, target, deps, props, lights, casters, ignore, batch):
+    """Share mesh inputs but classify every output with its own palette."""
     vertices, triangles, labels, spaces = [], [], [], []
     offset = 0
+    split = False
     for owner,obj in enumerate(objects + (list(ignore) if casters is not None else [])):
-        ev = obj.evaluated_get(deps)
-        spaces.append(noise.Space(ev.matrix_world))
-        mesh = ev.to_mesh()
+        uid = obj.session_uid
+        data = batch.inputs.get(uid)
+        painted = obj in target and obj.lineart.usage != 'OCCLUSION_ONLY'
+        ev = mesh = None
         try:
-            n = len(mesh.loop_triangles)
-            if not n:
+            if data is None or painted:
+                ev = obj.evaluated_get(deps)
+                mesh = ev.to_mesh()
+            if data is None:
+                data = batch.inputs[uid] = geometry.MeshInput.read(mesh,ev.matrix_world)
+            spaces.append(data.space)
+            world,ids = data.world,data.triangles
+            if not len(ids):
                 continue
-            xyz = np.empty(len(mesh.vertices) * 3, np.float32)
-            mesh.vertices.foreach_get("co", xyz)
-            mat = np.array(ev.matrix_world)
-            world = xyz.reshape(-1, 3) @ mat[:3,:3].T + mat[:3,3]
-            idx = np.empty(3*n,np.int32)
-            mesh.loop_triangles.foreach_get('vertices',idx)
-            ids = idx.reshape(-1,3)
             if casters is not None and not obj.hide_render and obj.visible_shadow:
-                casters.append(shadows.Caster(owner,world,ids))
+                casters.append(batch.caster(uid,owner,data))
             if obj in ignore:
                 continue
-            if obj not in target or obj.lineart.usage == 'OCCLUSION_ONLY':
-                labels.extend([None]*n)
+            if not painted:
+                labels.extend([None]*len(ids))
             else:
                 slots = [s.material for s in ev.material_slots]
-                world,ids,tags = _shade(mesh,world,ids,mat,slots,lights,props,owner,casters is not None)
+                world,ids,tags = _shade(mesh,world,ids,data.matrix,slots,lights,props,owner,casters is not None)
+                split |= ids is not data.triangles
                 labels.extend(tags)
             vertices.append(world)
             triangles.append(ids+offset)
             offset += len(world)
         finally:
-            ev.to_mesh_clear()
+            if mesh is not None:
+                ev.to_mesh_clear()
     if not triangles:
         return None
-    return np.vstack(vertices), np.vstack(triangles), labels, spaces
+    xyz, tris = np.vstack(vertices), np.vstack(triangles)
+    tree, adjacent = batch.geometry(objects,xyz,tris,split)
+    return xyz, tris, labels, spaces, tree, adjacent
 
 
 def _section(tri, distances):
@@ -297,7 +310,7 @@ def _section(tri, distances):
     return tri[i] + t[:, None] * (tri[rest] - tri[i])
 
 
-def _features(xyz, tris, labels, camera, tree):
+def _features(xyz, tris, labels, camera, tree, adjacent):
     """Only silhouettes, open boundaries, material/lighting seams and cuts
     need to constrain the planar graph. Interior tessellation stays invisible.
     """
@@ -305,10 +318,6 @@ def _features(xyz, tris, labels, camera, tree):
     normals = np.cross(geom[:, 1] - geom[:, 0], geom[:, 2] - geom[:, 0])
     view = camera.origin - geom[:, 0] if camera.persp else camera.axes[:, 2]
     signs = np.sign(np.sum(normals * view, axis=1))
-    adjacent = defaultdict(list)
-    for i, (a, b, c) in enumerate(tris.tolist()):
-        for u, v in ((a,b), (b,c), (c,a)):
-            adjacent[min(u,v), max(u,v)].append(i)
     for pair, faces in adjacent.items():
         a, b = faces[0], faces[-1]
         if len(faces) == 2 and signs[a] == signs[b] and labels[a] == labels[b]:
@@ -446,19 +455,21 @@ def _recover_edge(camera, triangle, pair, original, xy, z):
     return original, xy, z
 
 
-def build(scene, source, snapshot, props, retry=True, ignore=()):
-    cam, objects, target = sources(scene, source)
+def build(scene, source, snapshot, props, retry=True, ignore=(), *, batch=None):
+    # Isolation changes the evaluated object set. Do not share across it.
+    if batch is None or ignore:
+        batch = geometry.Batch()
+    cam, objects, target = sources(scene, source, batch=batch)
     if ignore:
         objects = [o for o in objects if o not in ignore]
     deps = bpy.context.evaluated_depsgraph_get()
     camera = Camera(scene, cam.evaluated_get(deps) if cam else None)
     lights = palette.lights(props) if props.shade_enabled else ()
     casters = [] if props.shadow_enabled and any(lamp[8] for lamp in lights) and len(objects)+len(ignore)>1 else None
-    surface = _surface(objects, target, deps, props, lights, casters, ignore)
+    surface = _surface(objects, target, deps, props, lights, casters, ignore, batch)
     if surface is None:
         return Graph(camera, np.empty((0,2)), [], [])
-    xyz, tris, labels, spaces = surface
-    tree = BVHTree.FromPolygons(xyz.tolist(), tris.tolist(), all_triangles=True)
+    xyz, tris, labels, spaces, tree, adjacent = surface
     w,h = camera.size
     verts = [(0.,0.), (w,0.), (w,h), (0.,h)]
     edges = [(0,1), (1,2), (2,3), (3,0)]
@@ -495,7 +506,7 @@ def build(scene, source, snapshot, props, retry=True, ignore=()):
         edges.append((a,b))
         refs.append((ink, xy, z, original, owner))
 
-    for seg, owner in _features(xyz, tris, labels, camera, tree):
+    for seg, owner in _features(xyz, tris, labels, camera, tree, adjacent):
         add(seg, owner, False)
     if casters:
         for seg in shadows.boundaries(casters,lights,xyz,tris,labels,tree,_section):

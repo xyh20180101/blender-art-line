@@ -92,7 +92,7 @@ def sample(scene, props, *, source=None, render_init=False):
     return Sample(True,depth,float(radius),targets)
 
 
-def layer_plan(scene, props, camera, targets):
+def layer_plan(scene, props, camera, targets, *, batch=None):
     """Only separate full drawings if their depth intervals prove a strict order.
 
     A foreground prop and a floor may share one output, with a second
@@ -106,7 +106,7 @@ def layer_plan(scene, props, camera, targets):
             if (obj == props.output_object or not p.source_object or not p.fill_enabled
                     or obj.hide_render or not obj.visible_get()):
                 continue
-            cam, _, meshes = visibility.sources(scene,p.source_object)
+            cam, _, meshes = visibility.sources(scene,p.source_object,batch=batch)
             if cam == camera and meshes and targets.isdisjoint(meshes):
                 groups.append(meshes)
     if not groups and not camera.data.dof.use_dof:
@@ -114,7 +114,15 @@ def layer_plan(scene, props, camera, targets):
 
     deps = bpy.context.evaluated_depsgraph_get()
     cam = camera.evaluated_get(deps)
-    z, front, back = _depth_bounds(targets,deps,cam)
+    def bounds(group):
+        if batch is None:
+            return _depth_bounds(group,deps,cam)
+        key = camera.session_uid, frozenset(group)
+        if key not in batch.bounds:
+            batch.bounds[key] = _depth_bounds(group,deps,cam)
+        return batch.bounds[key]
+
+    z, front, back = bounds(targets)
     if z is None:
         return set(), None
     near, far = cam.data.clip_start, cam.data.clip_end
@@ -124,7 +132,7 @@ def layer_plan(scene, props, camera, targets):
 
     isolated, retained = set(), set()
     for meshes in groups:
-        other, first, last = _depth_bounds(meshes,deps,cam)
+        other, first, last = bounds(meshes)
         if (other is not None and (last < front or back < first)
                 and abs(plane(z)-plane(other)) > max(1.,abs(z),abs(other))*1.e-6):
             isolated.update(meshes)
