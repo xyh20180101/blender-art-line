@@ -194,7 +194,7 @@ bpy.ops.art_line.select(name='')
 ctx.active_object = None
 layout = Layout()
 a.ui.ART_PT_main.draw(SimpleNamespace(layout=layout),ctx)
-assert not layout.shown
+assert layout.shown == {'realtime','refresh_mode'}, layout.shown
 assert bpy.ops.art_line.select(name=p.output_object.name)=={'FINISHED'}
 print('PASS sidebar controls')
 assert s.bl_rna.properties['style_jitter_amount'].soft_max < .15

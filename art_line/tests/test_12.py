@@ -236,7 +236,13 @@ if '--render' in sys.argv:
     bpy.ops.render.render(scene=target.name,write_still=True)
     im=bpy.data.images.load(target.render.filepath)
     pix=np.array(im.pixels[:]).reshape(440,1200,4)
-    for x in (205,600,995):
-        assert np.ptp(pix[220,x-135:x+135,0])>.2
+    # COVERAGE scales the lit color by exposure. Verify both actual
+    # rendered RGB levels against the material colors in Standard/sRGB.
+    for p,x in zip(items,(205,600,995)):
+        rgb = np.array(sorted(key[1][:3] for key,_ in sync.get_session(p).graph.regions))
+        expected = np.where(rgb <= .0031308, 12.92*rgb, 1.055*rgb**(1/2.4)-.055)
+        band = pix[220,x-135:x+135,:3]
+        assert np.ptp(expected[:,0]) > .1
+        assert np.allclose([band.min(0),band.max(0)],expected,atol=.013), (band.min(0),band.max(0),expected)
     print('PASS rendered lighting comparison')
 a.unregister()
